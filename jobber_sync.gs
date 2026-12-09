@@ -2191,6 +2191,22 @@ function websiteParseLead_(p) {
     page: websitePick_(f, [/page url/, /referr?er/], used) || String(p.page || ''),
     form: String(p.form_name || p['form[name]'] || p.form || ''),
   };
+  // The Referral form (cvillegutterpros.com/referral/): the lead is the person
+  // being referred, and these three boxes say who sent them. Adam, 2026-12-09:
+  // the office took Elizabeth West for an ordinary lead because nothing said
+  // otherwise, so the referrer now rides in the request title, the note, the
+  // client's lead source and the office email.
+  lead.referrer = {
+    name: websitePick_(f, [/^referred by$/, /^your name/], used),
+    phone: websitePick_(f, [/^referred by (number|phone)/, /^your phone/], used),
+    email: websitePick_(f, [/^referred by (contact|e ?mail)/, /^your e ?mail/], used),
+  };
+  lead.isReferral = !!(lead.referrer.name || lead.referrer.phone || lead.referrer.email) || /referral/i.test(lead.form);
+  if (lead.isReferral) {
+    lead.referralLabel = 'Referral from ' + (lead.referrer.name || 'someone who left no name');
+    // The form's hidden Services box only says "Referral"; the label says more.
+    if (/^referral$/i.test(lead.service)) lead.service = '';
+  }
   // Jobber gets "street, city" with the ZIP on its own field; the office email
   // and the sheet keep exactly what the customer typed.
   // The long contact form asks for street, city and postal code separately;
@@ -2207,7 +2223,7 @@ function websiteParseLead_(p) {
   lead.extras = Object.keys(f).filter(function (k) {
     return !used[k] && f[k] && !/^(page url|website url|recaptcha|g recaptcha response|form heading|form intro|promo banner|promo terms|services label)$/.test(k);
   }).map(function (k) { return k.charAt(0).toUpperCase() + k.slice(1) + ': ' + f[k]; });
-  lead.sourceText = WEBSITE_LEAD_SOURCE;
+  lead.sourceText = lead.isReferral ? (lead.referralLabel + ' (website referral form)').slice(0, 250) : WEBSITE_LEAD_SOURCE;
   lead.skipBookingTag = true;
   return lead;
 }
@@ -2243,6 +2259,7 @@ function websiteLead_(p) {
   var spam = websiteSpamReason_(lead);
   var digits = websitePhone10_(lead.phone);
   var res = { office: '', jobber: '', text: '', email: '' };
+  if (lead.isReferral) res.referral = lead.referralLabel;
 
   if (!spam && digits) {
     var cache = CacheService.getScriptCache();
@@ -2276,7 +2293,8 @@ function websiteLead_(p) {
   // failed), or when WEBSITE_LEAD_OFFICE_EMAIL_ON = '1'. So nothing is ever
   // lost, and nothing extra is sent on a normal day.
   var inJobber = res.jobber && res.jobber !== 'off' && !jobberErr;
-  if (!inJobber || websiteProp_('WEBSITE_LEAD_OFFICE_EMAIL_ON') === '1') {
+  // A referral always gets the email too, so the inbox says who sent them.
+  if (!inJobber || lead.isReferral || websiteProp_('WEBSITE_LEAD_OFFICE_EMAIL_ON') === '1') {
     try { websiteOfficeEmail_(lead, jobberErr); res.office = 'sent'; }
     catch (err) { res.office = 'error: ' + String(err).slice(0, 200); }
   } else { res.office = 'off (in Jobber)'; }
@@ -2304,15 +2322,27 @@ function websiteLead_(p) {
 
 function websiteOfficeEmail_(lead, jobberErr) {
   var inner = '';
+  var inJobberNote = !jobberErr && websiteProp_('WEBSITE_LEAD_JOBBER_ON') === '1';
   if (jobberErr) {
     inner += statusBanner('#dc2626', 'This website request did NOT reach Jobber. Please enter it in Jobber by hand.') +
       '<p style="margin:0 0 12px;font-size:12px;color:#b42318;white-space:pre-wrap;">' + escapeHtml(String(jobberErr).slice(0, 400)) + '</p>';
   }
-  inner += '<h2 style="margin:0 0 16px;color:#1d4ed8;">New website request: ' + escapeHtml(lead.name) + '</h2>';
+  if (lead.isReferral) {
+    inner += statusBanner('#15803d', lead.referralLabel.toUpperCase() + '. This is a referral, not an ordinary website lead.') +
+      '<p style="margin:0 0 14px;line-height:1.5;">' + escapeHtml(lead.name) + ' did not fill out this form. <b>' + escapeHtml(lead.referrer.name || 'The referrer') +
+      '</b> sent us their name, so mention ' + escapeHtml(lead.referrer.name || 'the referrer') + ' when you reach out.' +
+      (inJobberNote ? ' The Jobber request is titled "' + escapeHtml(websiteRequestTitle_(lead)) + '".' : '') + '</p>';
+  }
+  inner += '<h2 style="margin:0 0 16px;color:#1d4ed8;">' + (lead.isReferral ? 'Referred person: ' : 'New website request: ') + escapeHtml(lead.name) + '</h2>';
   inner += '<table style="border-collapse:collapse;width:100%;">' +
     contactRows(lead.name, lead.phone, lead.email, lead.addressTyped || lead.address);
   if (lead.service) inner += row('Services needed', escapeHtml(lead.service));
   if (lead.heard) inner += row('How they heard', escapeHtml(lead.heard));
+  if (lead.isReferral) {
+    inner += row('Referred by', escapeHtml(lead.referrer.name || 'not given'));
+    if (lead.referrer.phone) inner += row('Referrer phone', escapeHtml(lead.referrer.phone));
+    if (lead.referrer.email) inner += row('Referrer email', escapeHtml(lead.referrer.email));
+  }
   inner += '</table>';
   if (lead.problem) {
     inner += sectionHead('What problems are you having');
@@ -2320,7 +2350,8 @@ function websiteOfficeEmail_(lead, jobberErr) {
   }
   if (lead.extras && lead.extras.length) inner += '<p style="margin:12px 0 0;line-height:1.5;white-space:pre-wrap;">' + escapeHtml(lead.extras.join('\n')) + '</p>';
   if (lead.page) inner += '<p style="margin-top:18px;font-size:12px;color:#667085;">Sent from ' + escapeHtml(lead.page) + '</p>';
-  var opts = { to: WEBSITE_LEAD_OFFICE_EMAIL, subject: (jobberErr ? 'NOT IN JOBBER: ' : '') + 'New Webform Submitted ' + lead.name,
+  var opts = { to: WEBSITE_LEAD_OFFICE_EMAIL, subject: (jobberErr ? 'NOT IN JOBBER: ' : '') +
+      (lead.isReferral ? lead.referralLabel + ': ' + lead.name : 'New Webform Submitted ' + lead.name),
     htmlBody: emailShell(inner), from: FROM_ADDRESS, name: FROM_NAME };
   if (lead.email) opts.replyTo = lead.email;
   MailApp.sendEmail(opts);
@@ -2328,8 +2359,14 @@ function websiteOfficeEmail_(lead, jobberErr) {
 
 // One request per lead, titled by the service asked for; what the customer
 // wrote goes on as a pinned note (requestDetails only takes a job form).
+// "Referral from Zach Pinninger (Website)" for a referral, else the service asked for.
+function websiteRequestTitle_(lead) {
+  if (lead.isReferral) return (lead.referralLabel + (lead.service ? ': ' + lead.service : '') + ' (Website)').slice(0, 250);
+  return ((lead.service || 'Quote request') + ' (Website)').slice(0, 250);
+}
+
 function websiteCreateRequest_(clientId, propertyId, lead) {
-  var title = ((lead.service || 'Quote request') + ' (Website)').slice(0, 250);
+  var title = websiteRequestTitle_(lead);
   var data = jobberGql_(
     'mutation($input: RequestCreateInput!) {' +
     '  requestCreate(input: $input) { request { id } userErrors { message path } }' +
@@ -2337,7 +2374,14 @@ function websiteCreateRequest_(clientId, propertyId, lead) {
     { input: { clientId: clientId, propertyId: propertyId, title: title } }
   );
   var requestId = jobberCheckErrors_(data.requestCreate, 'requestCreate').request.id;
-  var note = ['Website form' + (lead.form ? ': ' + lead.form : '') + (lead.page ? ' (' + lead.page + ')' : '')];
+  var note = [];
+  if (lead.isReferral) {
+    note.push(lead.referralLabel.toUpperCase());
+    note.push('This person was referred to us and did not fill out the form themselves. Mention ' + (lead.referrer.name || 'the referrer') + ' when you reach out.');
+    note.push('Referrer: ' + [lead.referrer.name, lead.referrer.phone, lead.referrer.email].filter(function (x) { return x; }).join(' · '));
+    note.push('');
+  }
+  note.push('Website form' + (lead.form ? ': ' + lead.form : '') + (lead.page ? ' (' + lead.page + ')' : ''));
   if (lead.service) note.push('Services needed: ' + lead.service);
   if (lead.problem) note.push('What problems are you having: ' + lead.problem);
   if (lead.heard) note.push('How Did You Hear About CGP: ' + lead.heard);
@@ -2384,7 +2428,7 @@ function websiteLogRow_(lead, status, res) {
         'How heard', 'Page', 'Office email', 'Jobber request', 'Text', 'Customer email', 'Text consent']);
       sheet.setFrozenRows(1);
     }
-    sheet.appendRow([new Date(), status, lead.name, lead.phone, lead.email, lead.addressTyped || lead.address, lead.service,
+    sheet.appendRow([new Date(), status, lead.name, lead.phone, lead.email, lead.addressTyped || lead.address, lead.service || lead.referralLabel || '',
       lead.problem, lead.heard, lead.page, res.office, res.jobber, res.text, res.email, lead.consent]);
   } catch (err) {
     Logger.log('Website lead log failed: ' + err);
