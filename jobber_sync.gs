@@ -102,6 +102,19 @@ const JOBBER_LINE_TAXABLE = false;
 const JOBBER_ASSIGN_USER_IDS = [
   'Z2lkOi8vSm9iYmVyL1VzZXIvMTc2ODU2Mw==',   // GC1
 ];
+// Adam, 2026-12-18: online booking reads BOTH cleaning calendars. A time is
+// offered when GC1 or GC2 is open, booking_claim writes the open one on the
+// hold (booking_holds.lane, GC1 first), and the job goes on that lane. A hold
+// with no lane (older rows, assessments) keeps the list above.
+const JOBBER_LANE_USER_IDS = {
+  GC1: 'Z2lkOi8vSm9iYmVyL1VzZXIvMTc2ODU2Mw==',
+  GC2: 'Z2lkOi8vSm9iYmVyL1VzZXIvMTc5MDk5NA==',
+};
+function jobberAssignIds_(lane) {
+  var id = JOBBER_LANE_USER_IDS[String(lane || '')];
+  if (id) return [id];
+  return JOBBER_ASSIGN_USER_IDS.length ? JOBBER_ASSIGN_USER_IDS : null;
+}
 
 // Every online assessment lands assigned to the Assessments lane account and
 // Todd (Adam, 2026-10-27), the way the office assigns them by hand, so Todd
@@ -582,7 +595,7 @@ function jobberHoldingQuote_(sheetRow, lead, receiptUrl) {
 // startISO/endISO come straight from the Calendly slot the customer picked,
 // e.g. "2026-08-14T13:00:00.000000Z". Calendly is the source of truth for
 // timing — we just mirror it onto the Jobber calendar.
-function scheduleBookingInJobber_(sheetRow, startISO, endISO, receiptUrl) {
+function scheduleBookingInJobber_(sheetRow, startISO, endISO, receiptUrl, lane) {
   var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheets()[0];
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(20000)) throw new Error('Busy — try again in a moment.');
@@ -637,7 +650,7 @@ function scheduleBookingInJobber_(sheetRow, startISO, endISO, receiptUrl) {
         notifyTeam: true,
         startTime: Utilities.formatDate(start, tz, "HH:mm:ss"),
         endTime: Utilities.formatDate(end, tz, "HH:mm:ss"),
-        assignedTo: JOBBER_ASSIGN_USER_IDS.length ? JOBBER_ASSIGN_USER_IDS : null,
+        assignedTo: jobberAssignIds_(lane),
         visitConfirmationStatus: true,
         recurrence: recurring ? jobberRecurrenceRule_(start) : null,
       },
@@ -1639,7 +1652,7 @@ function onlineScheduleCleaning_(hold) {
   var lead = rowToLead(sheet.getRange(row, 1, 1, LAST_COL).getValues()[0]);
   // They are picking a time right now, so the job is next: no quote needed.
   if (!String(sheet.getRange(row, JCOL.CLIENT).getValue() || '')) pushBookingToJobber_(lead, row, receiptUrl, true);
-  var jobId = scheduleBookingInJobber_(row, hold.start_at, hold.end_at, receiptUrl);
+  var jobId = scheduleBookingInJobber_(row, hold.start_at, hold.end_at, receiptUrl, hold.lane);
   var visitId = '';
   try { visitId = onlineFirstVisitId_(jobId); } catch (e) { /* the id only matters for a later reschedule */ }
   var clientCell = String(sheet.getRange(row, JCOL.CLIENT).getValue() || '');
@@ -1689,6 +1702,20 @@ function onlineReschedule_(hold, prev) {
       '  visitEditSchedule(id: $id, input: $input) { visit { id } userErrors { message path } }' +
       '}', { id: ids.jobber_visit_id, input: { startAt: at(start), endAt: at(end) } });
     jobberCheckErrors_(d1.visitEditSchedule, 'visitEditSchedule');
+    // The new time may only be open on the other cleaning lane. Never blocks
+    // the move itself: the office sees the visit either way.
+    if (hold.lane && JOBBER_LANE_USER_IDS[hold.lane] && hold.lane !== (prev.lane || 'GC1')) {
+      try {
+        var d1b = jobberGql_(
+          'mutation($id: EncodedId!, $input: VisitEditAssignedUsersInput!) {' +
+          '  visitEditAssignedUsers(visitId: $id, input: $input) { visit { id } userErrors { message path } }' +
+          '}', { id: ids.jobber_visit_id, input: { assignedUserIds: jobberAssignIds_(hold.lane) } });
+        jobberCheckErrors_(d1b.visitEditAssignedUsers, 'visitEditAssignedUsers');
+      } catch (e) {
+        console.error('reschedule lane: ' + e);
+        try { onlineHoldUpdate_(hold.id, { error: 'lane: ' + String(e).slice(0, 200) }); } catch (e2) { /* note only */ }
+      }
+    }
     onlineRetitleJob_(ids.jobber_job_id, start);
   } else if (ids.jobber_assessment_id) {
     var d2 = jobberGql_(
@@ -1940,7 +1967,7 @@ function onlineAfterPaid_(sheetRow, receiptUrl) {
       return;
     }
     hold = confirmed;
-    var jobId = scheduleBookingInJobber_(sheetRow, hold.start_at, hold.end_at, receiptUrl);
+    var jobId = scheduleBookingInJobber_(sheetRow, hold.start_at, hold.end_at, receiptUrl, hold.lane);
     var visitId = '';
     try { visitId = onlineFirstVisitId_(jobId); } catch (e) { /* only needed to move it later */ }
     var clientCell = String(sheet.getRange(sheetRow, JCOL.CLIENT).getValue() || '');
