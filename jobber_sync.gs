@@ -609,6 +609,13 @@ function scheduleBookingInJobber_(sheetRow, startISO, endISO, receiptUrl) {
       end = new Date(start.getTime() + SCHED.jobMinutes * 60000);
     }
     var tz = SCHED.timeZone;
+    // "Make it recurring?" bookings become ONE repeating Jobber job (Adam,
+    // 2026-12-18), set up the way the office builds them by hand: every 6
+    // months, 10 years, each visit invoiced by itself.
+    var recurring = jobberPlanCode_(lead.plan) === 'recurring';
+    var depositLine = Number(lead.deposit || 0) > 0
+      ? '\n' + (recurring ? 'First visit only (' + Utilities.formatDate(start, tz, 'EEE MMM d') + '): ' : '') + ONLINE_DEPOSIT_APPLIED
+      : '';
 
     var attributes = {
       propertyId: propertyId,
@@ -616,7 +623,7 @@ function scheduleBookingInJobber_(sheetRow, startISO, endISO, receiptUrl) {
       quoteId: quoteId || null,
       title: jobberJobTitle_(lead, start),
       // The crew reads this on the visit, so it also says the deposit is handled.
-      instructions: jobberDetailsNote_(lead) + (Number(lead.deposit || 0) > 0 ? '\n' + ONLINE_DEPOSIT_APPLIED : '') + '\n' + ONLINE_CLOSE_NOTE,
+      instructions: jobberDetailsNote_(lead, recurring) + depositLine + '\n' + (recurring ? ONLINE_RECURRING_CLOSE_NOTE : ONLINE_CLOSE_NOTE),
       lineItems: jobberLineItems_(lead).map(function (li) {
         return {
           productOrServiceId: li.productOrServiceId || null,
@@ -632,22 +639,25 @@ function scheduleBookingInJobber_(sheetRow, startISO, endISO, receiptUrl) {
         endTime: Utilities.formatDate(end, tz, "HH:mm:ss"),
         assignedTo: JOBBER_ASSIGN_USER_IDS.length ? JOBBER_ASSIGN_USER_IDS : null,
         visitConfirmationStatus: true,
+        recurrence: recurring ? jobberRecurrenceRule_(start) : null,
       },
       timeframe: {
         startAt: Utilities.formatDate(start, tz, 'yyyy-MM-dd'),
-        durationUnits: 'DAYS',
-        durationValue: 1,
+        durationUnits: recurring ? 'YEARS' : 'DAYS',
+        durationValue: recurring ? ONLINE_RECURRING_YEARS : 1,
       },
-      // ASSUMPTION: every online booking is a ONE-OFF job, including the plan
-      // tiers — the plan is captured in the title, line items and instructions,
-      // but nobody has decided how often a plan visit actually recurs. To make
-      // plans recurring, add `recurrence` (an iCal rule) to `scheduling` below.
-      invoicing: { invoicingType: 'FIXED_PRICE', invoicingSchedule: 'ON_COMPLETION' },
+      // One-off jobs are one fixed price. A repeating job must be VISIT_BASED:
+      // the line items are the price of EACH visit, and the portal only counts
+      // a job once across its visits when it is not VISIT_BASED.
+      // The Gutter Protection Plan is still a one-off job here.
+      invoicing: recurring
+        ? { invoicingType: 'VISIT_BASED', invoicingSchedule: 'PER_VISIT' }
+        : { invoicingType: 'FIXED_PRICE', invoicingSchedule: 'ON_COMPLETION' },
       // The customer was promised "we arrive any time between start and end",
       // so Jobber's arrival window IS that block (Adam, 2026-11-04).
       arrivalWindow: { durationInMinutes: Math.max(15, Math.round((end - start) / 60000)) || SCHED.arrivalWindowMinutes },
       allowReviewRequest: true,
-      notes: [{ message: jobberDepositNote_(lead, receiptUrl), pinned: true }],
+      notes: [{ message: jobberDepositNote_(lead, receiptUrl, recurring), pinned: true }],
     };
 
     var data = jobberGql_(
@@ -836,9 +846,26 @@ function jobberAddonService_(planLabel) {
 // (Adam, 2026-11-19). With no time yet (the holding quote) the plan name
 // stands in for the date.
 function jobberJobTitle_(lead, start) {
+  // A repeating job's title sits on every visit for years, so it carries no date.
+  if (start && lead && jobberPlanCode_(lead.plan) === 'recurring') {
+    return JOBBER_TITLE_PREFIX + 'Recurring Gutter Cleaning - every 6 months';
+  }
   var base = JOBBER_TITLE_PREFIX + 'Gutter Cleaning - ';
   if (start) return base + Utilities.formatDate(start, SCHED.timeZone, 'EEE MMM d, h:mm a');
   return base + ((lead && lead.plan) || 'Basic');
+}
+
+// The repeat rule for a recurring booking, written the way the office's own
+// repeating cleanings read in Jobber: "Every 6 months on the 12th day of the
+// month". Days 29 to 31 do not exist in every month (the rule would skip those
+// visits), so they repeat every 26 weeks on the same weekday instead.
+const ONLINE_RECURRING_YEARS = 10;
+function jobberRecurrenceRule_(start) {
+  var tz = SCHED.timeZone;
+  var day = Number(Utilities.formatDate(start, tz, 'd'));
+  if (day <= 28) return 'RRULE:FREQ=MONTHLY;INTERVAL=6;BYMONTHDAY=' + day;
+  var byDay = ['', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'][Number(Utilities.formatDate(start, tz, 'u'))];
+  return 'RRULE:FREQ=WEEKLY;INTERVAL=26;BYDAY=' + byDay;
 }
 
 // The date lives in the title, so a customer reschedule has to rewrite it.
@@ -888,7 +915,7 @@ function jobberLineItems_(lead) {
       description: 'Free cleaning credit applied at enrollment.',
     }));
   } else if (code === 'recurring' && base > 0) {
-    // One cleaning at the recurring price; the office sets the 6-month repeat.
+    // One cleaning at the recurring price. On a repeating job this line is the price of every visit.
     items.push(jobberServiceLine_(JOBBER_SERVICES.cleaning, {
       quantity: 1,
       unitPrice: total - fee,
@@ -964,14 +991,17 @@ function jobberRecurringPct_(lead) {
   return recurringPct_(lead.base, Number(lead.total || 0) - fee);
 }
 
-function jobberDetailsNote_(lead) {
+// repeats = this text sits on a job that already repeats in Jobber. Without
+// it (a quote, a paid booking with no time yet) the office still has to set it.
+function jobberDetailsNote_(lead, repeats) {
   var lines = [];
   lines.push('Booked online at book.cvillegutterpros.com.');
   lines.push('Home: ' + (lead.house || '—') + (jobberSizeNote_(lead) ? ' (' + jobberSizeNote_(lead) + ')' : ''));
   lines.push('Plan: ' + (lead.plan || '—'));
   if (jobberPlanCode_(lead.plan) === 'recurring') {
     lines.push('🔁 RECURRING: the customer chose a cleaning every 6 months at ' + jobberRecurringPct_(lead) +
-      '% off each one. This job is booked as a single visit. Set it to repeat every 6 months.');
+      '% off each one. ' +
+      (repeats ? 'This job repeats every 6 months on its own.' : 'When this becomes a job, set it to repeat every 6 months.'));
   }
   if (lead.outside) lines.push('Outside service area — $' + tripFee_(lead) + ' travel fee included.');
   var notes = String(lead.notes || '').trim();
@@ -986,9 +1016,11 @@ function jobberDetailsNote_(lead) {
 // His wording, used on the pinned note, the visit instructions and the office email.
 // Told to the crew on every online job's visit (Adam, 2026-11-19).
 const ONLINE_CLOSE_NOTE = 'After you mark the visit complete, choose "Close Job & Invoice Later".';
+// A repeating job must stay open or its future visits go with it.
+const ONLINE_RECURRING_CLOSE_NOTE = 'Recurring job: mark the visit complete and leave the job open. Do not close it.';
 const ONLINE_DEPOSIT_APPLIED = "The deposit has been applied to the client's Jobber account and should be applied in the invoicing process.";
 
-function jobberDepositNote_(lead, receiptUrl) {
+function jobberDepositNote_(lead, receiptUrl, repeats) {
   var deposit = Number(lead.deposit || 0);
   var total = Number(lead.total || 0);
   var balance = Math.max(0, total - deposit);
@@ -1002,7 +1034,8 @@ function jobberDepositNote_(lead, receiptUrl) {
     ONLINE_DEPOSIT_APPLIED,
   ];
   if (jobberPlanCode_(lead.plan) === 'recurring') {
-    lines.push('', '🔁 RECURRING every 6 months, ' + jobberRecurringPct_(lead) + '% off each cleaning. Set this job to repeat.');
+    lines.push('', '🔁 RECURRING every 6 months, ' + jobberRecurringPct_(lead) + '% off each cleaning. ' +
+      (repeats ? 'This job repeats on its own. The deposit and balance above are for the first visit only.' : 'Set this job to repeat.'));
   }
   if (receiptUrl) lines.push('Square receipt: ' + receiptUrl);
   return lines.join('\n');
@@ -1626,8 +1659,10 @@ function onlineScheduleAssessment_(hold) {
 
 function onlineFirstVisitId_(jobId) {
   var data = jobberGql_(
-    'query($id: EncodedId!) { job(id: $id) { visits(first: 3) { nodes { id startAt } } } }', { id: jobId });
+    'query($id: EncodedId!) { job(id: $id) { visits(first: 50) { nodes { id startAt } } } }', { id: jobId });
   var nodes = (((data.job || {}).visits || {}).nodes) || [];
+  // A repeating job has many visits; the booked one is the earliest.
+  nodes.sort(function (a, b) { return new Date(a.startAt) - new Date(b.startAt); });
   return nodes.length ? nodes[0].id : '';
 }
 

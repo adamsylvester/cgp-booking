@@ -1070,7 +1070,7 @@ function fullBreakdownRows(o) {
   html += row('Service area', o.outside ? 'Outside Cville/Albemarle (trip fee applies)' : 'In service area (no trip fee)');
   html += row('Plan chosen', escapeHtml(String(o.plan || '')));
   if (isRecurringPlan_(o.plan)) {
-    html += rowBold('🔁 Recurring', 'YES. Every 6 months, ' + recurringPct_(base, total - fee) + '% off each cleaning. Set the job to repeat in Jobber.');
+    html += rowBold('🔁 Recurring', 'YES. Every 6 months, ' + recurringPct_(base, total - fee) + '% off each cleaning. With a time picked, the Jobber job repeats on its own. If there is only a quote, set the repeat when you convert it.');
   }
   html += '</table>';
 
