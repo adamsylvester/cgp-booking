@@ -859,13 +859,28 @@ function jobberAddonService_(planLabel) {
 // (Adam, 2026-11-19). With no time yet (the holding quote) the plan name
 // stands in for the date.
 function jobberJobTitle_(lead, start) {
+  var solo = jobberIsSolo_(lead) ? JOBBER_SOLO_SUFFIX : '';
   // A repeating job's title sits on every visit for years, so it carries no date.
   if (start && lead && jobberPlanCode_(lead.plan) === 'recurring') {
-    return JOBBER_TITLE_PREFIX + 'Recurring Gutter Cleaning - every 6 months';
+    return JOBBER_TITLE_PREFIX + 'Recurring Gutter Cleaning - every 6 months' + solo;
   }
   var base = JOBBER_TITLE_PREFIX + 'Gutter Cleaning - ';
-  if (start) return base + Utilities.formatDate(start, SCHED.timeZone, 'EEE MMM d, h:mm a');
-  return base + ((lead && lead.plan) || 'Basic');
+  if (start) return base + Utilities.formatDate(start, SCHED.timeZone, 'EEE MMM d, h:mm a') + solo;
+  return base + ((lead && lead.plan) || 'Basic') + solo;
+}
+
+// A Solo cleaning is a 1 or 2 story home (Adam, 2026-12-21). The title and
+// the visit instructions say so; the job still lands on GC1 or GC2 and the
+// office moves it from there. A 2-story townhome has no stories value (it is
+// flat-priced), so its home type decides.
+const JOBBER_SOLO_SUFFIX = ' | Solo';
+function jobberIsSolo_(lead) {
+  if (!lead) return false;
+  var n = String(lead.stories == null ? '' : lead.stories).trim();
+  if (n === '1' || n === '2') return true;
+  if (n) return false;
+  var h = String(lead.house || '').toLowerCase();
+  return h.indexOf('townhome2') !== -1 || h.indexOf('2-story') !== -1;
 }
 
 // The repeat rule for a recurring booking, written the way the office's own
@@ -890,6 +905,8 @@ function onlineRetitleJob_(jobId, start) {
     var old = String((d.job || {}).title || '');
     if (old.indexOf(JOBBER_TITLE_PREFIX + 'Gutter Cleaning - ') !== 0) return;
     var title = jobberJobTitle_(null, start);
+    // A reschedule has no booking row to read, so Solo carries over from the old title.
+    if (old.slice(-JOBBER_SOLO_SUFFIX.length) === JOBBER_SOLO_SUFFIX) title += JOBBER_SOLO_SUFFIX;
     if (title === old) return;
     // Title only: Jobber renames the visits itself and rejects visitTitles alongside a title change.
     var r = jobberGql_(
@@ -1011,6 +1028,7 @@ function jobberDetailsNote_(lead, repeats) {
   lines.push('Booked online at book.cvillegutterpros.com.');
   lines.push('Home: ' + (lead.house || '—') + (jobberSizeNote_(lead) ? ' (' + jobberSizeNote_(lead) + ')' : ''));
   lines.push('Plan: ' + (lead.plan || '—'));
+  if (jobberIsSolo_(lead)) lines.push('SOLO cleaning (1 or 2 story home).');
   if (jobberPlanCode_(lead.plan) === 'recurring') {
     lines.push('🔁 RECURRING: the customer chose a cleaning every 6 months at ' + jobberRecurringPct_(lead) +
       '% off each one. ' +
@@ -1871,9 +1889,60 @@ function onlineSendCustomerEmail_(hold, kind, lead) {
   }
   inner += '<p style="margin-top:22px;font-size:13px;color:#475467;line-height:1.5;">Questions? Just reply to this email — it goes straight to our office.</p>';
   inner += '<p style="margin-top:22px;font-size:12px;color:#98a2b3;">' + FROM_NAME + ' · 434-422-4700</p>';
-  var options = { to: hold.email, subject: subject, htmlBody: emailShell(inner), replyTo: NOTIFICATION_EMAIL, from: FROM_ADDRESS, name: FROM_NAME };
+  var options = { to: hold.email, subject: subject, htmlBody: emailShell(inner), name: FROM_NAME };
   if (kind !== 'cancelled') options.attachments = [Utilities.newBlob(onlineIcs_(hold, title), 'text/calendar', 'invite.ics')];
+  sendFromOffice_(options);
+}
+
+// Appointment emails to the customer come from the office, not from Adam
+// (Adam, 2026-12-21). MailApp can only send as the account that owns this
+// script, so these go through Missive, the way the follow-up emails do. Needs
+// the Script Property MISSIVE_TOKEN. Without it, or if Missive refuses, the
+// email goes out the old way so a customer is never left without one; either
+// way replies now go to the office inbox. Returns which road it took.
+const OFFICE_FROM_ADDRESS = 'office@cvillegutterpros.com';
+function sendFromOffice_(options) {
+  var token = '';
+  try { token = PropertiesService.getScriptProperties().getProperty('MISSIVE_TOKEN') || ''; } catch (e) {}
+  if (token) {
+    try {
+      var draft = {
+        send: true, subject: options.subject, body: options.htmlBody,
+        from_field: { address: OFFICE_FROM_ADDRESS, name: options.name || FROM_NAME },
+        to_fields: [{ address: options.to }],
+      };
+      if (options.attachments && options.attachments.length) {
+        draft.attachments = options.attachments.map(function (b) {
+          return { base64_data: Utilities.base64Encode(b.getBytes()), filename: b.getName() };
+        });
+      }
+      var resp = UrlFetchApp.fetch('https://public.missiveapp.com/v1/drafts', {
+        method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+        headers: { Authorization: 'Bearer ' + token },
+        payload: JSON.stringify({ drafts: draft }),
+      });
+      if (resp.getResponseCode() < 300) return 'office';
+      console.error('sendFromOffice_: Missive ' + resp.getResponseCode() + ': ' + resp.getContentText().slice(0, 200));
+    } catch (e) {
+      console.error('sendFromOffice_: ' + e);
+    }
+  }
+  options.replyTo = OFFICE_FROM_ADDRESS;
+  options.from = FROM_ADDRESS;
   MailApp.sendEmail(options);
+  return token ? 'owner (Missive refused)' : 'owner (MISSIVE_TOKEN not set)';
+}
+
+// Run by hand from the editor: sends one sample to the office inbox by the
+// same road the customer emails take, and logs which road it took.
+function officeSenderCheck() {
+  var road = sendFromOffice_({
+    to: OFFICE_FROM_ADDRESS, name: FROM_NAME, subject: 'Test: online booking emails now come from the office',
+    htmlBody: emailShell('<h2 style="margin:0 0 8px;color:#1d4ed8;">Sender test</h2><p style="color:#475467;line-height:1.5;">This is a test of the online booking emails. No customer received it.</p>'),
+    attachments: [Utilities.newBlob('test', 'text/plain', 'test.txt')],
+  });
+  console.log('officeSenderCheck: sent by ' + road);
+  return road;
 }
 
 // Address copied on every PAID office email (sendPaidEmail in apps_script.gs). Kept in Script Properties (ONLINE_DEPOSIT_CC), not here: this repo

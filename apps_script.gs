@@ -626,8 +626,8 @@ function onlineReminder(data) {
     '<p style="margin:18px 0 6px;"><a href="' + manage + '" style="display:inline-block;padding:11px 18px;border-radius:999px;font-weight:700;text-decoration:none;border:1px solid #1d4ed8;color:#1d4ed8;">Need to change it?</a></p>' +
     '<p style="margin-top:22px;font-size:13px;color:#475467;line-height:1.5;">Questions? Just reply to this email — it goes straight to our office.</p>' +
     '<p style="margin-top:22px;font-size:12px;color:#98a2b3;">' + FROM_NAME + ' · 434-422-4700</p>';
-  MailApp.sendEmail({ to: hold.email, subject: 'Reminder: your ' + title + ' is tomorrow', htmlBody: emailShell(inner),
-                      replyTo: NOTIFICATION_EMAIL, from: FROM_ADDRESS, name: FROM_NAME });
+  // From the office, like the confirmation (sendFromOffice_ in jobber_sync.gs).
+  sendFromOffice_({ to: hold.email, subject: 'Reminder: your ' + title + ' is tomorrow', htmlBody: emailShell(inner), name: FROM_NAME });
   return { ok: true };
 }
 
