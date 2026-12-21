@@ -3169,17 +3169,56 @@
       // leave before booking (Adam, 2026-11-14). It goes to its own table
       // (booking_started), never the funnel table, which holds no personal
       // data. The key can add a row and nothing else. Never in office mode.
+      var startedAddr = null;
+      function startedSend(row) {
+        row.session = session; row.device = device;
+        fetch(SB_URL.replace('booking_events', 'booking_started'), {
+          method: 'POST', keepalive: true,
+          headers: { 'apikey': SB_KEY, 'Content-Type': 'application/json', 'Prefer': 'return=minimal' },
+          body: JSON.stringify(row),
+        }).catch(function () {});
+      }
       window.cgpStarted = function (address, zip, county) {
         try {
           if (window.cgpOffice || !address) return;
-          fetch(SB_URL.replace('booking_events', 'booking_started'), {
-            method: 'POST', keepalive: true,
-            headers: { 'apikey': SB_KEY, 'Content-Type': 'application/json', 'Prefer': 'return=minimal' },
-            body: JSON.stringify({ session: session, device: device, address: String(address).slice(0, 200),
-                                   zip: zip ? String(zip).slice(0, 10) : null, county: county ? String(county).slice(0, 60) : null }),
-          }).catch(function () {});
+          startedAddr = { address: String(address).slice(0, 200), zip: zip ? String(zip).slice(0, 10) : null,
+                          county: county ? String(county).slice(0, 60) : null };
+          startedSend({ address: startedAddr.address, zip: startedAddr.zip, county: startedAddr.county });
         } catch (e) { /* never surface to the customer */ }
       };
+      // The name, phone, email and comments too, saved as they are typed so
+      // the office can reach someone who leaves before booking (Adam,
+      // 2026-12-21). Sent when a field is left and when the page is closed,
+      // only once there is a full phone number or an email, and only when
+      // something changed. Never in office mode.
+      var contactSent = '';
+      function contactSave() {
+        try {
+          if (window.cgpOffice) return;
+          var val = function (a, b) {
+            var x = document.getElementById(a), y = document.getElementById(b);
+            return ((x && x.value) || (y && y.value) || '').trim();
+          };
+          var name = val('custName', 'cbName'), phone = val('custPhone', 'cbPhone'), email = val('custEmail', 'cbEmail');
+          var notes = val('custNotes', 'cbNote');
+          var phoneOk = phone.replace(/\D/g, '').length >= 10, emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email);
+          if (!phoneOk && !emailOk) return;
+          var typed = val('custAddress', 'custAddress');
+          var addr = startedAddr || (typed.length >= 5 ? { address: typed.slice(0, 200), zip: null, county: null } : null);
+          var row = { name: name.slice(0, 120) || null, phone: phoneOk ? phone.slice(0, 40) : null,
+                      email: emailOk ? email.slice(0, 200) : null, notes: notes.slice(0, 1000) || null,
+                      address: addr ? addr.address : null, zip: addr ? addr.zip : null, county: addr ? addr.county : null };
+          var key = JSON.stringify(row);
+          if (key === contactSent) return;
+          contactSent = key;
+          startedSend(row);
+        } catch (e) { /* never surface to the customer */ }
+      }
+      ['custName', 'custPhone', 'custEmail', 'custNotes', 'cbName', 'cbPhone', 'cbEmail', 'cbNote'].forEach(function (id) {
+        var el = document.getElementById(id);
+        if (el) el.addEventListener('change', contactSave);
+      });
+      window.addEventListener('pagehide', contactSave);
       // 3. Google Analytics / Ads and Meta: three funnel steps only, never in office mode.
       //    purchase fires only from deposit_paid_card, which runs after Square confirms.
       var adsFired = {};
