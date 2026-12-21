@@ -2010,6 +2010,7 @@
         }
         updateBookBtnState();
         if (window.cgpTrack) window.cgpTrack('address_picked', { detail: s.county });
+        if (window.cgpStarted) window.cgpStarted(s.label, s.zip, s.county);
       }
       function applyCountyRecord(d, s) {
         propertyRecord = d && d.found ? d : { id: s.id, found: false };
@@ -3164,6 +3165,21 @@
         } catch (e) { /* analytics must never surface to the customer */ }
         ads(event, extra);
       }
+      // The address someone picked, kept so the office can follow up if they
+      // leave before booking (Adam, 2026-11-14). It goes to its own table
+      // (booking_started), never the funnel table, which holds no personal
+      // data. The key can add a row and nothing else. Never in office mode.
+      window.cgpStarted = function (address, zip, county) {
+        try {
+          if (window.cgpOffice || !address) return;
+          fetch(SB_URL.replace('booking_events', 'booking_started'), {
+            method: 'POST', keepalive: true,
+            headers: { 'apikey': SB_KEY, 'Content-Type': 'application/json', 'Prefer': 'return=minimal' },
+            body: JSON.stringify({ session: session, device: device, address: String(address).slice(0, 200),
+                                   zip: zip ? String(zip).slice(0, 10) : null, county: county ? String(county).slice(0, 60) : null }),
+          }).catch(function () {});
+        } catch (e) { /* never surface to the customer */ }
+      };
       // 3. Google Analytics / Ads and Meta: three funnel steps only, never in office mode.
       //    purchase fires only from deposit_paid_card, which runs after Square confirms.
       var adsFired = {};
