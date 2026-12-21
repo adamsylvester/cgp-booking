@@ -1933,11 +1933,12 @@ function sendFromOffice_(options) {
   return token ? 'owner (Missive refused)' : 'owner (MISSIVE_TOKEN not set)';
 }
 
-// Run by hand from the editor: sends one sample to the office inbox by the
-// same road the customer emails take, and logs which road it took.
+// Run by hand from the editor: sends one sample to Adam by the same road the
+// customer emails take, and logs which road it took. (Not to the office
+// address: Missive files mail an inbox sends to itself under Sent.)
 function officeSenderCheck() {
   var road = sendFromOffice_({
-    to: OFFICE_FROM_ADDRESS, name: FROM_NAME, subject: 'Test: online booking emails now come from the office',
+    to: NOTIFICATION_EMAIL, name: FROM_NAME, subject: 'Test: online booking emails now come from the office',
     htmlBody: emailShell('<h2 style="margin:0 0 8px;color:#1d4ed8;">Sender test</h2><p style="color:#475467;line-height:1.5;">This is a test of the online booking emails. No customer received it.</p>'),
     attachments: [Utilities.newBlob('test', 'text/plain', 'test.txt')],
   });
