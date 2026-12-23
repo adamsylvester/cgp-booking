@@ -1178,6 +1178,23 @@ function sendPaidEmail(lead, receiptUrl) {
   inner += '<p style="margin-top:16px;font-size:13px;color:#475467;">They picked their date before paying — the 📅 booking email with the time follows in a moment (or, if they skipped the date, when they pick one). ' +
            'Nothing to approve in Jobber: a booking with a time goes straight in as a job. ' +
            'If they skipped the date, a quote holds their price until you set a time with them.</p>';
+  // What the customer saw when they paid: the order card and the page
+  // screenshot the booking page stored (same images CompanyCam gets).
+  var inlineImages = {};
+  try {
+    var shots = ccSnapshotsFor_(lead);
+    var shotHtml = '';
+    shots.forEach(function (img, i) {
+      var res = UrlFetchApp.fetch(img.u, { muteHttpExceptions: true });
+      if (res.getResponseCode() !== 200) return;
+      var cid = 'snap' + i;
+      inlineImages[cid] = res.getBlob().setName((img.n || cid) + '.jpg');
+      shotHtml += '<p style="margin:0 0 12px;"><a href="' + escapeHtml(img.u) + '"><img src="cid:' + cid +
+                  '" alt="' + escapeHtml(img.n === 'booking-page' ? 'Booking page screenshot' : 'Order summary') +
+                  '" style="display:block;width:100%;max-width:560px;height:auto;border:1px solid #e4e7ec;border-radius:10px;"></a></p>';
+    });
+    if (shotHtml) inner += sectionHead('What they saw when they paid') + shotHtml;
+  } catch (e) { /* pictures are a nice-to-have; the PAID email always goes */ }
   inner += metaFooter(lead);
 
   var mail = {
@@ -1192,6 +1209,7 @@ function sendPaidEmail(lead, receiptUrl) {
   // ONLINE_DEPOSIT_CC, 2026-11-18). One email per payment; tests never copy.
   var depositCc = (typeof onlineDepositCc_ === 'function' && !/^\s*ZZZ/i.test(String(lead.name || ''))) ? onlineDepositCc_() : '';
   if (depositCc) mail.cc = depositCc;
+  if (Object.keys(inlineImages).length) mail.inlineImages = inlineImages;
   MailApp.sendEmail(mail);
 }
 
@@ -1407,6 +1425,45 @@ function ccSaveSnapshot_(data) {
   ccQueueSheet_().appendRow([new Date(), address, zip, JSON.stringify(stored),
                              CC_STATUS.WAITING, '', 0, '']);
   return { ok: true, saved: stored.length };
+}
+
+// The stored images for this lead's address: the newest queue row from the
+// last day, whatever its CompanyCam status. [] when the page sent none.
+function ccSnapshotsFor_(lead) {
+  var key = ccAddrKey_(lead.address, lead.zip);
+  if (!key) return [];
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(CC_QUEUE_SHEET_NAME);
+  if (!sheet) return [];
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return [];
+  var firstRow = Math.max(2, lastRow - 49);
+  var rows = sheet.getRange(firstRow, 1, lastRow - firstRow + 1, 8).getValues();
+  var now = new Date();
+  for (var i = rows.length - 1; i >= 0; i--) {
+    var ts = new Date(rows[i][CC_QCOL.TS - 1]);
+    if (isNaN(ts) || (now - ts) > 86400000) continue;
+    if (ccAddrKey_(rows[i][CC_QCOL.ADDRESS - 1], rows[i][CC_QCOL.ZIP - 1]) !== key) continue;
+    try { return (JSON.parse(rows[i][CC_QCOL.IMAGES - 1]) || []).filter(function (x) { return x && x.u; }); }
+    catch (e) { return []; }
+  }
+  return [];
+}
+
+// Run by hand from the editor: stores two tiny test images for a made-up
+// address, then sends the PAID email for it. ZZZ name, so the deposit inbox
+// is not copied. Checks the pictures arrive in the email.
+function paidEmailSnapshotCheck() {
+  var px = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+  var saved = ccSaveSnapshot_({ address: '999 Zzztest Lane', zip: '22901',
+    images: [{ name: 'order-summary', data: px }, { name: 'booking-page', data: px }] });
+  SpreadsheetApp.flush();
+  var lead = { name: 'ZZZ Snapshot Test', phone: '434-422-4700', email: '', address: '999 Zzztest Lane',
+    house: 'Simple house', sqft: 1200, stories: 2, plan: 'Basic Cleaning', outside: false, fee: 0,
+    zip: '22901', notes: '', base: 154, total: 154, deposit: 39, userAgent: '', page: '' };
+  var found = ccSnapshotsFor_(lead);
+  sendPaidEmail(lead, '');
+  Logger.log('saved: ' + JSON.stringify(saved) + ' | found for the email: ' + found.length);
+  return found.length;
 }
 
 // Upload bytes to the public Supabase bucket; returns the public URL.

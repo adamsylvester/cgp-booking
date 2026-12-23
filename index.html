@@ -2454,6 +2454,18 @@
       }
     }
 
+    // One upload per quote. Sent when the pay step opens (card box) or when
+    // Square's checkout page is about to open, so the images are stored
+    // before the money lands and the PAID office email can show them. Until
+    // 2026-12-23 only Square's checkout page sent them, so card-box bookings
+    // had none.
+    let snapshotSent = { key: '', promise: null };
+    function sendBookingSnapshotsOnce(payload) {
+      const key = [payload.address, payload.zip, payload.plan, payload.finalPrice].join('|');
+      if (snapshotSent.key !== key) snapshotSent = { key, promise: sendBookingSnapshots(payload) };
+      return snapshotSent.promise;
+    }
+
     async function handleSubmit() {
       clearFormError();
       await pricingReady;
@@ -2688,6 +2700,7 @@
     }
 
     async function showPayStep(payload, held) {
+      sendBookingSnapshotsOnce(payload);   // never throws; see above
       const sec = document.getElementById('payStep');
       const deposit = Number(payload.deposit || currentQuote.deposit || 0);
       document.getElementById('payHeld').textContent = whenText(held.start_at, held.end_at);
@@ -2833,7 +2846,7 @@
 
       // CompanyCam snapshots capture + upload in parallel with the checkout
       // request; the redirects below wait for it only briefly.
-      const snapshotUpload = sendBookingSnapshots(payload);
+      const snapshotUpload = sendBookingSnapshotsOnce(payload);
 
       // Two tries: Apps Script cold starts plus the Square call can run past
       // 15 s on a phone, and one slow answer must not cost us the booking.
